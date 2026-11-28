@@ -144,7 +144,8 @@ def repair(files: dict, issue: str, provider, mode: str = "pipeline",
                 result.reason = "tests already pass; nothing to reproduce"
                 return result
             if not before.failing:
-                result.reason = "suite fails but no failing tests identified"
+                result.reason = ("suite fails but no failing tests identified; "
+                                 "reproduce output tail: " + before.output[-400:])
                 return result
 
             history = []
