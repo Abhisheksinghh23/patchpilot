@@ -76,6 +76,7 @@ class LocalExecutor:
 
     name = "local"
     security_boundary = False
+    python_cmd = None  # use sys.executable (see repotools.run_pytest)
 
     def __init__(self, cpu_seconds: int = 30, mem_mb: int = 512,
                  max_file_mb: int = 64, max_files: int = 256,
@@ -181,6 +182,7 @@ class DockerExecutor:
 
     name = "docker"
     security_boundary = True
+    python_cmd = "python"  # interpreter inside the runner image
 
     def __init__(self, image: str = "patchpilot-runner:latest",
                  mem: str = "512m", cpus: str = "1", pids: int = 128,
