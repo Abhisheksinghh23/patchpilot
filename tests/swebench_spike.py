@@ -1,12 +1,31 @@
-"""SWE-bench one-instance feasibility spike (pallets__flask-5014).
+"""SWE-bench one-instance smoke test (pallets__flask-5014), not a harness score.
 
-Runs the real patchpilot repair path against the official SWE-bench eval
-Docker image: reproduce the failing test inside the container, let the free
-model patch a scratch copy, and validate by re-running the whole flask suite
-inside the container. Honest verdict only; unresolved is a result, not a
-failure of the spike. Infra failures exit 2.
+Bounded feasibility run of the real patchpilot repair path against one
+SWE-bench Verified instance using its official eval Docker image.
+
+Evaluation setup follows the dataset, not the agent:
+- The official test_patch (the new regression test) is applied to the
+  extracted testbed if the image does not already contain it. This is
+  standard benchmark prep; the gold solution patch is never used or shown.
+- Baseline: the targeted FAIL_TO_PASS test must fail, and the failure list
+  of a full-suite run is recorded.
+- The agent then gets the problem statement plus its own reproduce output.
+  Its prompt digest excludes test file contents by design; it sees test
+  paths and the traceback only. The patchpilot loop needs a failing test to
+  reproduce, so the regression test file exists in its working copy - this
+  is more visibility than the official harness gives, and is stated as a
+  limit.
+- Validation: agent patch applied to a fresh copy; targeted FAIL_TO_PASS
+  must pass and the full suite must be green. Test-file hashes are compared
+  before/after, and the patch is checked to touch no test files.
+- Model-generated code executes only inside the locked container
+  (network none); the host only holds scratch files.
+
+Verdict is printed as SWEBENCH-SPIKE-VERDICT JSON. "resolved": false is a
+legitimate result. Infra failures exit 2.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -22,11 +41,12 @@ from patchpilot.sandbox import LocalExecutor, RunResult
 
 META = json.load(open("tests/swebench_instance.json"))
 IMAGE = META["image"]
+FTP = json.loads(META["FAIL_TO_PASS"])
+PTP = json.loads(META["PASS_TO_PASS"])
 
 
 def sh(cmd, timeout=2400):
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    return r
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
 def container_python():
@@ -38,9 +58,8 @@ def container_python():
 
 
 class DockerTestExecutor(LocalExecutor):
-    """Scratch copy lives on the host; pytest runs inside the eval container
-    with the scratch mounted at /testbed. Model code executes only in the
-    container (network none)."""
+    """Scratch copy on the host; pytest runs inside the eval container with
+    the scratch mounted at /testbed (network none)."""
 
     name = "swebench-eval-docker"
     python_cmd = "python"  # run_pytest builds [python, -m, pytest, ...]
@@ -67,15 +86,63 @@ class DockerTestExecutor(LocalExecutor):
                                  duration_s=round(time.time() - t0, 2),
                                  backend=self.name)
             except subprocess.TimeoutExpired as e:
-                return RunResult(command=cmd, exit_code=124,
-                                 stdout=(e.stdout or b"").decode()
-                                 if isinstance(e.stdout, bytes) else (e.stdout or ""),
+                out = e.stdout or ""
+                if isinstance(out, bytes):
+                    out = out.decode(errors="replace")
+                return RunResult(command=cmd, exit_code=124, stdout=out,
                                  stderr="timeout", timed_out=True,
                                  duration_s=round(time.time() - t0, 2),
                                  backend=self.name)
         return RunResult(command=list(command), exit_code=2, stdout="",
                          stderr="spike executor only runs pytest",
                          timed_out=False, duration_s=0.0, backend=self.name)
+
+
+def load_testbed():
+    files = {}
+    for root, dirs, names in os.walk("./testbed_src"):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for n in names:
+            if n.endswith(".py"):
+                p = os.path.join(root, n)
+                rel = os.path.relpath(p, "./testbed_src")
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    files[rel] = fh.read()
+    return files
+
+
+def test_hash(files):
+    h = hashlib.sha256()
+    for path in sorted(files):
+        if repotools.TEST_FILE_RE.search(path):
+            h.update(path.encode())
+            h.update(files[path].encode())
+    return h.hexdigest()
+
+
+def targeted_run(test_id):
+    """Run one test id inside the container on a fresh copy of `files`."""
+    py = DockerTestExecutor.container_py
+    inner = f"PYTHONPATH=/testbed/src {py} -m pytest -q --no-header -p no:cacheprovider {test_id}"
+    cmd = ["docker", "run", "--rm", "--network", "none",
+           "-v", "./testbed_work:/testbed", "-w", "/testbed",
+           IMAGE, "bash", "-lc", inner]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+
+
+def stage_workdir(files, patch=None):
+    import shutil
+    if patch:
+        files = repotools.apply_patch(files, patch)
+    shutil.rmtree("./testbed_work", ignore_errors=True)
+    os.makedirs("./testbed_work")
+    for rel, content in files.items():
+        p = os.path.join("./testbed_work", rel)
+        parent = os.path.dirname(p)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(content)
 
 
 def main():
@@ -94,34 +161,83 @@ def main():
     sh(["docker", "cp", f"{cid}:/testbed", "./testbed_src"])
     sh(["docker", "rm", cid])
 
-    files = {}
-    for root, dirs, names in os.walk("./testbed_src"):
-        dirs[:] = [d for d in dirs if d != ".git"]
-        for n in names:
-            if n.endswith(".py"):
-                p = os.path.join(root, n)
-                rel = os.path.relpath(p, "./testbed_src")
-                with open(p, encoding="utf-8", errors="replace") as fh:
-                    files[rel] = fh.read()
+    # Evaluation prep: ensure the official regression test exists.
+    ftp_file = FTP[0].split("::")[0]
+    ftp_func = FTP[0].split("::")[-1]
+    have = os.path.exists(os.path.join("./testbed_src", ftp_file)) and \
+        ftp_func in open(os.path.join("./testbed_src", ftp_file)).read()
+    if have:
+        prep = "image already contains the regression test"
+    else:
+        with open("/tmp/test_patch.diff", "w") as fh:
+            fh.write(META["test_patch"])
+        r = sh(["patch", "-p1", "-d", "./testbed_src", "-i", "/tmp/test_patch.diff"])
+        print("patch apply rc:", r.returncode, r.stdout[-300:], r.stderr[-300:], flush=True)
+        if r.returncode != 0:
+            print("BLOCKER: official test_patch does not apply cleanly")
+            return 2
+        prep = "spike applied the official dataset test_patch"
+    print("eval prep:", prep, flush=True)
+
+    files = load_testbed()
     nlines = sum(v.count("\n") for v in files.values())
     print(f"testbed: {len(files)} py files, {nlines} lines", flush=True)
+    hash_before = test_hash(files)
+
+    # Targeted baseline: the regression test must fail on the base repo.
+    stage_workdir(files)
+    base = targeted_run(FTP[0])
+    base_out = (base.stdout + base.stderr)
+    ftp_fails_baseline = base.returncode != 0 and ("FAILED" in base_out or "ERRORS" in base_out or "1 failed" in base_out)
+    print(f"baseline targeted {FTP[0]}: exit={base.returncode} fails={ftp_fails_baseline}", flush=True)
+    print(base_out[-800:], flush=True)
+    if not ftp_fails_baseline:
+        print("BLOCKER: baseline does not show the regression test failing")
+        return 2
 
     provider = get_provider("pollinations")
     executor = DockerTestExecutor()
     res = repair(files, META["problem_statement"], provider, mode="single",
                  max_rounds=3, executor=executor,
-                 run_tests=lambda ex: repotools.run_pytest(ex, timeout=600),
+                 run_tests=lambda ex: repotools.run_pytest(ex, extra_args=["tests"], timeout=600),
                  on_event=lambda m: print("agent:", m, flush=True))
+
+    # Independent post-checks, not trusting the agent loop's own validation.
+    post = {}
+    post["test_files_hash_unchanged"] = (test_hash(files) == hash_before)
+    touches_tests = False
+    if res.patch:
+        try:
+            for fp in repotools.parse_unified_diff(res.patch):
+                for p in (fp.old_path, fp.new_path):
+                    if p and repotools.TEST_FILE_RE.search(p):
+                        touches_tests = True
+        except Exception:
+            touches_tests = None
+    post["patch_touches_test_files"] = touches_tests
+    if res.patch:
+        stage_workdir(files, res.patch)
+        tgt = targeted_run(FTP[0])
+        post["ftp_passes_after_patch"] = tgt.returncode == 0
+        print(f"post-patch targeted {FTP[0]}: exit={tgt.returncode}", flush=True)
+        print((tgt.stdout + tgt.stderr)[-600:], flush=True)
     verdict = {
         "instance": META["instance_id"],
+        "kind": "custom one-instance smoke test (official eval image + dataset test_patch), not a SWE-bench harness score",
+        "eval_prep": prep,
+        "baseline_ftp_fails": ftp_fails_baseline,
+        "baseline_suite_failures": res.failing_before,
         "resolved": res.resolved,
         "rounds": res.rounds_used,
         "reason": res.reason,
-        "failing_before": res.failing_before,
         "llm": res.llm_log.totals(),
         "wall_s": round(res.wall_time_s, 1),
         "executor": res.executor,
-        "patch_chars": len(res.patch),
+        "post_checks": post,
+        "limits": ("agent working copy includes the regression test file "
+                   "(its contents are excluded from the model prompt digest, "
+                   "but its path and traceback are visible); single instance; "
+                   "free anonymous model; *.py files only"),
     }
     print("SWEBENCH-SPIKE-VERDICT " + json.dumps(verdict), flush=True)
     if res.patch:
