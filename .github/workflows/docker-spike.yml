@@ -1,0 +1,29 @@
+# Docker-isolation verification spike.
+#
+# Runs the seeded-bug suite's test execution inside the DockerExecutor on a
+# free GitHub-hosted runner (ubuntu-latest ships Docker; standard runners
+# are free and unlimited on PUBLIC repositories). This workflow is the
+# planned proof that the Docker backend works; it has NOT been run yet.
+#
+# Manual trigger only (workflow_dispatch). No secrets are required or used.
+
+name: docker-executor-spike
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build runner image
+        run: docker build -t patchpilot-runner images/runner
+
+      - name: Fixture sanity inside Docker (correct repos pass, buggy fail)
+        run: |
+          python -m pip install pytest
+          python -m tests.docker_spike
