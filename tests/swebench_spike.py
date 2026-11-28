@@ -197,26 +197,33 @@ def main():
 
     provider = get_provider("pollinations")
     executor = DockerTestExecutor()
-    res = repair(files, META["problem_statement"], provider, mode="single",
-                 max_rounds=3, executor=executor,
-                 run_tests=lambda ex: repotools.run_pytest(ex, extra_args=["tests"], timeout=600),
-                 on_event=lambda m: print("agent:", m, flush=True))
+    res = None
+    crash = None
+    try:
+        res = repair(files, META["problem_statement"], provider, mode="pipeline",
+                     max_rounds=3, executor=executor,
+                     run_tests=lambda ex: repotools.run_pytest(ex, extra_args=["tests"], timeout=600),
+                     on_event=lambda m: print("agent:", m, flush=True))
+    except Exception as e:
+        crash = f"{type(e).__name__}: {e}"
+        print("agent crashed:", crash, flush=True)
 
     # Independent post-checks, not trusting the agent loop's own validation.
+    patch = res.patch if res else ""
     post = {}
     post["test_files_hash_unchanged"] = (test_hash(files) == hash_before)
     touches_tests = False
-    if res.patch:
+    if patch:
         try:
-            for fp in repotools.parse_unified_diff(res.patch):
+            for fp in repotools.parse_unified_diff(patch):
                 for p in (fp.old_path, fp.new_path):
                     if p and repotools.TEST_FILE_RE.search(p):
                         touches_tests = True
         except Exception:
             touches_tests = None
     post["patch_touches_test_files"] = touches_tests
-    if res.patch:
-        stage_workdir(files, res.patch)
+    if patch:
+        stage_workdir(files, patch)
         tgt = targeted_run(FTP[0])
         post["ftp_passes_after_patch"] = tgt.returncode == 0
         print(f"post-patch targeted {FTP[0]}: exit={tgt.returncode}", flush=True)
@@ -227,11 +234,11 @@ def main():
         "eval_prep": prep,
         "baseline_ftp_fails": ftp_fails_baseline,
         "baseline_suite_failures": res.failing_before,
-        "resolved": res.resolved,
-        "rounds": res.rounds_used,
-        "reason": res.reason,
-        "llm": res.llm_log.totals(),
-        "wall_s": round(res.wall_time_s, 1),
+        "resolved": res.resolved if res else False,
+        "rounds": res.rounds_used if res else 0,
+        "reason": res.reason if res else f"agent crashed: {crash}",
+        "llm": res.llm_log.totals() if res else {},
+        "wall_s": round(res.wall_time_s, 1) if res else 0,
         "executor": res.executor,
         "post_checks": post,
         "limits": ("agent working copy includes the regression test file "
@@ -240,9 +247,9 @@ def main():
                    "free anonymous model; *.py files only"),
     }
     print("SWEBENCH-SPIKE-VERDICT " + json.dumps(verdict), flush=True)
-    if res.patch:
+    if patch:
         print("---PATCH---")
-        print(res.patch[:4000])
+        print(patch[:4000])
     return 0
 
 
