@@ -1,0 +1,242 @@
+{
+  "suite": "seeded-bug devmode suite (15 self-authored tasks: 12 single-module, 3 multi-module; fixed sample)",
+  "provider": "pollinations",
+  "model_reported_by_provider": "openai-fast",
+  "mode": "single",
+  "total": 15,
+  "resolved": 15,
+  "resolve_rate": 1.0,
+  "outcomes": [
+    {
+      "task": "stack-pop-empty",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 48.5,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 299,
+        "completion_tokens": 68,
+        "latency_s": 48.23
+      },
+      "patch": "--- a/stack.py\n+++ b/stack.py\n@@ -8,8 +8,6 @@ class Stack:\n         self._items.append(item)\n \n     def pop(self):\n-        if not self._items:\n-            return None\n         return self._items.pop()\n \n     def peek(self):"
+    },
+    {
+      "task": "clamp-bounds-swapped",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 0.7,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 300,
+        "completion_tokens": 60,
+        "latency_s": 0.48
+      },
+      "patch": "--- a/numutil.py\n+++ b/numutil.py\n@@ -2,7 +2,7 @@\n     if value < low:\n         return low\n     if value > high:\n-        return value\n+        return high\n     return value"
+    },
+    {
+      "task": "fib-off-by-one",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 48.5,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 431,
+        "completion_tokens": 91,
+        "latency_s": 48.23
+      },
+      "patch": "--- a/fib.py\n+++ b/fib.py\n@@ -3,7 +3,7 @@\n     if n < 0:\n         raise ValueError(\"n must be >= 0\")\n     a, b = 0, 1\n-    for _ in range(n - 1):\n+    for _ in range(n):\n         a, b = b, a + b\n     return a"
+    },
+    {
+      "task": "csv-join-quoting",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 48.4,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 321,
+        "completion_tokens": 107,
+        "latency_s": 48.21
+      },
+      "patch": "--- a/csvtool.py\n+++ b/csvtool.py\n@@ -3,7 +3,7 @@ def to_csv_row(fields):\n     out = []\n     for f in fields:\n         f = str(f)\n-        if '\"' in f or \"\\n\" in f:\n+        if '\"' in f or \"\\n\" in f or \",\" in f:\n             f = '\"' + f.replace('\"', '\"\"') + '\"'\n         out.append(f)\n     return \",\".join(out)"
+    },
+    {
+      "task": "lru-evicts-wrong",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 5.3,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 458,
+        "completion_tokens": 74,
+        "latency_s": 5.08
+      },
+      "patch": "--- a/lru.py\n+++ b/lru.py\n@@ -15,5 +15,5 @@ class LRUCache:\n         self._data[key] = value\n         if len(self._data) > self.capacity:\n-            self._data.popitem(last=True)\n+            self._data.popitem(last=False)\n*** End Patch"
+    },
+    {
+      "task": "format-currency-rounding",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 48.4,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 421,
+        "completion_tokens": 59,
+        "latency_s": 48.21
+      },
+      "patch": "--- a/money.py\n+++ b/money.py\n@@ -1,5 +1,5 @@\n def format_currency(amount):\n-    return str(amount)\n+    return f\"{amount:.2f}\"\n \n \n def parse_currency(text):\n     return float(text)"
+    },
+    {
+      "task": "merge-intervals-overlap",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 48.5,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 535,
+        "completion_tokens": 107,
+        "latency_s": 48.23
+      },
+      "patch": "--- a/intervals.py\n+++ b/intervals.py\n@@ -6,7 +6,7 @@ def merge_intervals(intervals):\n     merged = [items[0]]\n     for start, end in items[1:]:\n         last = merged[-1]\n-        if start < last[1] - 1:\n+        if start <= last[1]:\n             last[1] = max(last[1], end)\n         else:\n             merged.append([start, end])"
+    },
+    {
+      "task": "slugify-underscores",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 0.7,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 357,
+        "completion_tokens": 93,
+        "latency_s": 0.51
+      },
+      "patch": "--- a/textutil.py\n+++ b/textutil.py\n@@ -4,5 +4,5 @@\n def slugify(text):\n     text = text.strip().lower()\n-    text = re.sub(r\"[^a-z0-9]+\", \"_\", text)\n-    return text.strip(\"_\")\n+    text = re.sub(r\"[^a-z0-9]+\", \"-\", text)\n+    return text.strip(\"-\")"
+    },
+    {
+      "task": "queue-dequeue-order",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 53.1,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 325,
+        "completion_tokens": 85,
+        "latency_s": 52.85
+      },
+      "patch": "--- a/queue.py\n+++ b/queue.py\n@@ -8,7 +8,7 @@ class Queue:\n     def dequeue(self):\n         if not self._items:\n             raise IndexError(\"dequeue from empty queue\")\n-        return self._items.pop()\n+        return self._items.pop(0)\n \n     def __len__(self):\n         return len(self._items)"
+    },
+    {
+      "task": "average-empty-list",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 48.5,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 291,
+        "completion_tokens": 65,
+        "latency_s": 48.24
+      },
+      "patch": "--- a/stats.py\n+++ b/stats.py\n@@ -1,6 +1,6 @@\n def average(numbers):\n     if not numbers:\n-        return 0.0\n+        raise ValueError(\"average of empty sequence\")\n     return sum(numbers) / len(numbers)"
+    },
+    {
+      "task": "reverse-words-keeps-case-flip",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 0.7,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 392,
+        "completion_tokens": 58,
+        "latency_s": 0.49
+      },
+      "patch": "--- a/words.py\n+++ b/words.py\n@@ -1,2 +1,2 @@\n def reverse_words(sentence):\n-    return \" \".join(sentence.split())[::-1].lstrip()\n+    return \" \".join(reversed(sentence.split()))"
+    },
+    {
+      "task": "binary-search-mid",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 48.6,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 414,
+        "completion_tokens": 111,
+        "latency_s": 48.32
+      },
+      "patch": "--- a/search.py\n+++ b/search.py\n@@ -5,9 +5,9 @@ def binary_search(items, target):\n         if items[mid] == target:\n             return mid\n         if items[mid] < target:\n-            hi = mid - 1\n-        else:\n             lo = mid + 1\n+        else:\n+            hi = mid - 1\n     return -1\n\u3001\u3011\u3010"
+    },
+    {
+      "task": "cart-discount-ignored",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 53.1,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 476,
+        "completion_tokens": 104,
+        "latency_s": 52.88
+      },
+      "patch": "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def total(prices, discount_pct=0):\n     base = sum(prices)\n-    return round(base, 2)\n+    return round(base * (1 - discount_pct / 100), 2)"
+    },
+    {
+      "task": "search-scores-ascending",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 54.9,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 431,
+        "completion_tokens": 129,
+        "latency_s": 54.65
+      },
+      "patch": "--- a/search.py\n+++ b/search.py\n@@ -6,7 +6,7 @@ def rank(notes, query):\n         score = sum(text.lower().count(t) for t in terms)\n         if score:\n             scored.append((note_id, score))\n-    scored.sort(key=lambda kv: kv[1])\n+    scored.sort(key=lambda kv: -kv[1])\n     return [note_id for note_id, _ in scored]"
+    },
+    {
+      "task": "transfer-fee-added",
+      "mode": "single",
+      "resolved": true,
+      "rounds_used": 1,
+      "reason": "all tests pass after patch",
+      "wall_time_s": 53.5,
+      "llm": {
+        "calls": 1,
+        "prompt_tokens": 392,
+        "completion_tokens": 75,
+        "latency_s": 53.23
+      },
+      "patch": "--- a/ledger.py\n+++ b/ledger.py\n@@ -5,4 +5,4 @@ def compute_fee(amount, fee_pct):\n \n \n def delivered_amount(amount, fee_pct):\n-    return round(amount + compute_fee(amount, fee_pct), 2)\n+    return round(amount - compute_fee(amount, fee_pct), 2)"
+    }
+  ],
+  "caveats": [
+    "Small fixed hand-written suite; not SWE-bench, no leaderboard meaning.",
+    "Executed in local devmode (tempdir + rlimits), NOT a security boundary.",
+    "Free best-effort model route (Pollinations anonymous, 1 reply/45s/IP); results vary run to run."
+  ],
+  "generated_at": "2026-11-28T14:27:10Z"
+}
