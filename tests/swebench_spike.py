@@ -100,14 +100,20 @@ class DockerTestExecutor(LocalExecutor):
 
 def load_testbed():
     files = {}
+    skipped = []
     for root, dirs, names in os.walk("./testbed_src"):
         dirs[:] = [d for d in dirs if d != ".git"]
         for n in names:
-            if n.endswith(".py"):
-                p = os.path.join(root, n)
-                rel = os.path.relpath(p, "./testbed_src")
-                with open(p, encoding="utf-8", errors="replace") as fh:
-                    files[rel] = fh.read()
+            p = os.path.join(root, n)
+            rel = os.path.relpath(p, "./testbed_src")
+            with open(p, "rb") as fh:
+                raw = fh.read()
+            if b"\0" in raw[:8192]:
+                skipped.append(rel)
+                continue
+            files[rel] = raw.decode("utf-8", errors="replace")
+    if skipped:
+        print("skipped binary files:", skipped, flush=True)
     return files
 
 
@@ -195,6 +201,14 @@ def main():
         print("BLOCKER: baseline does not show the regression test failing")
         return 2
 
+    # Full-suite baseline on the unmodified tree (evaluation evidence).
+    base_full = targeted_run("tests")
+    base_full_out = base_full.stdout + base_full.stderr
+    baseline_failures = repotools.parse_failures(base_full_out)
+    print(f"baseline full suite: exit={base_full.returncode}, "
+          f"{len(baseline_failures)} failing", flush=True)
+    print(base_full_out[-400:], flush=True)
+
     provider = get_provider("pollinations")
     executor = DockerTestExecutor()
     res = None
@@ -228,12 +242,21 @@ def main():
         post["ftp_passes_after_patch"] = tgt.returncode == 0
         print(f"post-patch targeted {FTP[0]}: exit={tgt.returncode}", flush=True)
         print((tgt.stdout + tgt.stderr)[-600:], flush=True)
+        full = targeted_run("tests")
+        full_out = full.stdout + full.stderr
+        post_failures = repotools.parse_failures(full_out)
+        post["post_suite_failures"] = post_failures
+        post["fixed_vs_baseline"] = sorted(set(baseline_failures) - set(post_failures))
+        post["regressions_vs_baseline"] = sorted(set(post_failures) - set(baseline_failures))
+        print(f"post-patch full suite: exit={full.returncode}, "
+              f"{len(post_failures)} failing, regressions={post['regressions_vs_baseline']}", flush=True)
     verdict = {
         "instance": META["instance_id"],
         "kind": "custom one-instance smoke test (official eval image + dataset test_patch), not a SWE-bench harness score",
         "eval_prep": prep,
         "baseline_ftp_fails": ftp_fails_baseline,
-        "baseline_suite_failures": res.failing_before,
+        "baseline_suite_failures": baseline_failures,
+        "agent_failing_before": res.failing_before if res else [],
         "resolved": res.resolved if res else False,
         "rounds": res.rounds_used if res else 0,
         "reason": res.reason if res else f"agent crashed: {crash}",
@@ -244,7 +267,7 @@ def main():
         "limits": ("agent working copy includes the regression test file "
                    "(its contents are excluded from the model prompt digest, "
                    "but its path and traceback are visible); single instance; "
-                   "free anonymous model; *.py files only"),
+                   "free anonymous model; full file tree preserved (binaries skipped)"),
     }
     print("SWEBENCH-SPIKE-VERDICT " + json.dumps(verdict), flush=True)
     if patch:
