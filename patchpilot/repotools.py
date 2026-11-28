@@ -183,6 +183,7 @@ def run_pytest(executor, extra_args=None, timeout=120, python_cmd=None) -> TestR
     # finds pytest regardless of PATH; the Docker runner image passes
     # python_cmd="python" (its own interpreter).
     import sys
+    python_cmd = python_cmd or getattr(executor, "python_cmd", None)
     args = [python_cmd or sys.executable, "-m", "pytest", "-q",
             "--no-header", "-p", "no:cacheprovider"]
     args += extra_args or []
