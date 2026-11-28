@@ -8,9 +8,12 @@ failure of the spike. Infra failures exit 2.
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from patchpilot import repotools
 from patchpilot.agent import repair
@@ -92,7 +95,6 @@ def main():
     sh(["docker", "rm", cid])
 
     files = {}
-    import os
     for root, dirs, names in os.walk("./testbed_src"):
         dirs[:] = [d for d in dirs if d != ".git"]
         for n in names:
