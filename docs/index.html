@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>patchpilot: live repo-repair agent demo</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#0d1117;color:#e6edf3;font:15px/1.5 system-ui,sans-serif}
+main{max-width:900px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:24px;margin:.2em 0}
+.sub{color:#9da7b3}
+.card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:14px;margin:14px 0}
+select,button{font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #30363d;background:#21262d;color:#e6edf3;max-width:100%}
+button.go{background:#238636;border-color:#2ea043;font-weight:600}
+button:disabled{opacity:.5}
+pre{background:#010409;border:1px solid #30363d;border-radius:8px;padding:10px;overflow:auto;font-size:12.5px;max-height:280px;white-space:pre-wrap;word-break:break-word}
+.ok{color:#3fb950}.bad{color:#f85149}.note{font-size:13px;color:#9da7b3}
+a{color:#58a6ff}
+</style></head><body><main>
+<h1>patchpilot <span class="sub">repo-repair agent, live</span></h1>
+<p class="sub">Pick a buggy mini-repo. The real patchpilot agent (reproduce, locate, patch, validate) runs in your browser: Python and pytest via WebAssembly, and a free hosted LLM writes the fix. The fix only counts if the full test suite then passes.</p>
+<div class="card">
+ <div id="status">Starting...</div>
+ <p><select id="fx" disabled></select> <button class="go" id="run" disabled>Repair it</button></p>
+ <div id="issue" class="note"></div>
+</div>
+<div class="card"><b>Buggy code</b><pre id="code">-</pre></div>
+<div class="card"><b>Agent log</b><pre id="log">-</pre></div>
+<div class="card"><b>Result</b><div id="res" class="note">-</div><pre id="patch" hidden></pre></div>
+<div class="card note">
+<b>What this is, and is not.</b> Fixtures are self-authored bugs bundled with the repo; arbitrary code is not accepted. Execution happens inside your browser's WebAssembly sandbox, not on a server and not in Docker (the Docker-isolated runner is the separate GitHub Actions spike in the repo). The model is Pollinations' anonymous free tier called straight from your browser (about one reply per 45 seconds per IP, best effort); only the fixture code shown above is sent. Results are limited seeded-bug evidence, not a SWE-bench score.
+<a href="https://github.com/Abhisheksinghh23/patchpilot">Source</a>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);
+let fx=[], w=new Worker("worker.js"), logs=[];
+const log=m=>{logs.push(new Date().toLocaleTimeString()+"  "+m);$("log").textContent=logs.join("\n");};
+function show(){const f=fx[$("fx").value];$("issue").textContent="Bug report: "+f.issue;
+ $("code").textContent=Object.entries(f.files).map(([k,v])=>"# "+k+"\n"+v).join("\n");}
+w.onmessage=e=>{const m=e.data;
+ if(m.type==="status")$("status").textContent=m.msg;
+ if(m.type==="ready"){fx=m.fixtures;$("fx").innerHTML=fx.map(f=>`<option value="${f.i}">${f.name}</option>`).join("");
+   $("fx").disabled=false;$("run").disabled=false;$("status").textContent="Ready. Python + pytest loaded in your browser.";show();}
+ if(m.type==="log")log(m.msg);
+ if(m.type==="error"){$("status").textContent="Error: "+m.msg;$("run").disabled=false;$("fx").disabled=false;}
+ if(m.type==="result"){const r=m.result;$("run").disabled=false;$("fx").disabled=false;
+  $("status").textContent="Done.";
+  $("res").innerHTML=(r.resolved?'<span class="ok">RESOLVED</span>':'<span class="bad">NOT RESOLVED</span>')+
+   ` &middot; rounds ${r.rounds} &middot; ${r.totals.calls} model call(s), ${r.totals.prompt_tokens+r.totals.completion_tokens} tokens &middot; ${r.wall}s &middot; executor ${r.executor}<br>${r.reason}`;
+  $("patch").hidden=!r.patch;$("patch").textContent=r.patch;}};
+$("fx").onchange=show;
+$("run").onclick=()=>{logs=[];$("log").textContent="";$("patch").hidden=true;$("res").textContent="Running...";
+ $("run").disabled=true;$("fx").disabled=true;$("status").textContent="Repairing (the free model can take a minute)...";
+ w.postMessage({cmd:"repair",i:+$("fx").value});};
+w.postMessage({cmd:"init"});
+</script></body></html>
