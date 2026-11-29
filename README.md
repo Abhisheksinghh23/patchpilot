@@ -2,7 +2,7 @@
 
 A small, measured repo bug-fixing agent for Python projects. Give it a
 repository and an issue; it reproduces the failing tests, locates the fault,
-proposes a unified-diff patch, and validates it by re-running the whole test
+proposes a search/replace edit patch, and validates it by re-running the whole test
 suite. It reports failures as readily as successes.
 
 Built to answer one question honestly: **can a ₹0 model route plus a ₹0
@@ -24,7 +24,7 @@ isolated-execution route fix real bugs end to end?**
 ```
 reproduce (run suite, capture failing tests)
   -> locate   (pipeline mode only, and only when >1 source module)
-  -> patch    (model returns a unified diff; diffs touching test files are rejected)
+  -> patch    (model returns SEARCH/REPLACE edit blocks; edits touching test files are rejected)
   -> validate (apply to a scratch copy, re-run the FULL suite)
   -> repeat up to N rounds with the failure fed back
 ```
@@ -86,6 +86,8 @@ python -m patchpilot fix --repo . --github you/yourrepo#42 --trusted
 - `patchpilot/agent.py` — the repair loop (single/pipeline, rounds, anti-cheat)
 - `patchpilot/llm.py` — free providers with throttling and retry-after handling
 - `patchpilot/sandbox.py` — `DockerExecutor` (isolation) and `LocalExecutor` (devmode)
+- `patchpilot/edits.py` — SEARCH/REPLACE edit-block parser/applier (strict repo-relative paths), converts to a unified diff
+- `patchpilot/context.py` — ranks files by issue match and builds focused source windows that fit the free model's prompt cap
 - `patchpilot/repotools.py` — stdlib unified-diff parser/applier, pytest runner
 - `patchpilot/seedbugs.py` — 15 self-authored fixtures (12 single-module, 3 multi-module)
 - `patchpilot/benchmark.py`, `bench_runner.py` — measured evaluation + resumable driver
@@ -95,15 +97,46 @@ python -m patchpilot fix --repo . --github you/yourrepo#42 --trusted
 
 ## Measured results
 
-See `results/benchmark-*.md` (generated). Each report states the suite, the
-provider's model label, per-task outcomes, token usage and caveats.
+Seeded suite (15 self-authored bugs, single mode, devmode local executor on
+GitHub Actions, free anonymous model; not SWE-bench):
+
+| Agent version | Resolved | Run |
+|---|---|---|
+| before v5 (unified-diff patches, first-N-chars context) | 15/15 | `results/benchmark-single.md` |
+| v5 first run (edit blocks) | **10/15** | Actions run 46231668164 |
+| v5.1 (parser fixes) | 15/15 | Actions run 46233917184 |
+| v5.2 (strict paths) | 15/15 | Actions run 46234057180 |
+| v5.3 (final, skips repeated adjacent insertions) | 15/15 | Actions run 46235912157 |
+
+The 10/15 run was a real regression: the free model often repeats an edit
+block verbatim or glues junk characters onto the file path line, and v5
+rejected the whole otherwise-correct edit. v5.1 drops repeated blocks, skips
+already-applied blocks and parses the path line robustly; paths are validated
+strictly (no absolute paths, `..`, backslashes or ambiguous basenames) and
+test-file edits are still rejected.
+
+One real-repo smoke test, **pallets/flask `pallets__flask-5014`** (SWE-bench
+Verified instance), run as a *custom one-instance check against the official
+eval image plus the dataset's official test patch, not a SWE-bench harness
+score*:
+
+- before v5: not resolved (3 rounds, no patch ever applied; the 6,000-char
+  source cut hid the target lines).
+- v5 / v5.2 (runs 46231873657, 46235095293): resolved in round 1, but the
+  patch added the same check twice (redundant).
+- v5.3 (run 46235929087): resolved in round 1 with a single clean check.
+  Target test passes, full suite shows the same 8 failures as the untouched
+  baseline (0 regressions), test files unchanged, no test edits.
+
+This is one instance, with the same free model run a few times; it shows the
+loop can fix a real bug, not a success rate. The 8 baseline failures are
+environment/version-specific and were not investigated.
 
 ## Known limits
 
-- SWE-bench Verified Mini (50 tasks, ~5 GB) has a documented evaluation path
-  via free GitHub Actions runners (16 GB RAM, 14 GB SSD, Docker), one
-  instance per job with pruning; not yet run — no SWE-bench numbers exist
-  for this project.
+- No SWE-bench harness score exists for this project. Only the single custom
+  Flask check above has been run. The anonymous model caps prompts at about
+  16,000 characters, so large files are shown as focused windows, not whole.
 - The anonymous model route is best-effort and slow (1 reply / 45 s / IP);
   the benchmark is deliberately sequential.
 - Windows: the `local` executor degrades to timeout + temp dir (POSIX
