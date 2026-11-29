@@ -1,4 +1,4 @@
-"""SWE-bench one-instance smoke test (pallets__flask-5014), not a harness score.
+"""SWE-bench one-instance smoke test (pallets__flask-5014), not a harness score. (rerun on v5.2)
 
 Bounded feasibility run of the real patchpilot repair path against one
 SWE-bench Verified instance using its official eval Docker image.
