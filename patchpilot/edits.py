@@ -49,13 +49,19 @@ def parse_edits(text: str) -> list:
                 raise DiffError("edit block has no file path line before SEARCH")
             edits.append((last_path, "\n".join(search), "\n".join(repl)))
             continue
-        cand = s.strip("`*#: ").replace("FILE:", "").replace("File:", "").strip()
-        if cand and not cand.startswith("```") and re.match(r"^[\w./\\-]+\.\w+$", cand):
-            last_path = cand.replace("\\", "/")
+        m = re.search(r"([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)[`*:\s]*$", s)
+        if m and not s.startswith("```") and "SEARCH" not in s and "REPLACE" not in s:
+            last_path = m.group(1).replace("\\", "/").lstrip("./") or m.group(1)
         i += 1
     if not edits:
         raise DiffError("no SEARCH/REPLACE edit blocks found in model output")
-    return edits
+    # free models often repeat a block verbatim: keep the first of each
+    seen, uniq = set(), []
+    for e in edits:
+        if e not in seen:
+            seen.add(e)
+            uniq.append(e)
+    return uniq
 
 
 def _resolve_path(path: str, files: dict) -> str:
@@ -120,6 +126,19 @@ def closest_region(old_lines: list, search_lines: list, context: int = 2) -> str
     return "\n".join(shown)
 
 
+def _already_applied(content: str, repl: str) -> bool:
+    norm = [l.strip() for l in content.split("\n")]
+    want = [l.strip() for l in repl.split("\n")]
+    while want and not want[0]:
+        want.pop(0)
+    while want and not want[-1]:
+        want.pop()
+    if not want:
+        return False
+    k = len(want)
+    return any(norm[i:i + k] == want for i in range(len(norm) - k + 1))
+
+
 def apply_edits(files: dict, text: str):
     """Apply edit blocks. Returns (new_files, unified_diff_text).
     Never mutates `files`. Raises DiffError with a copy-able hint."""
@@ -147,6 +166,8 @@ def apply_edits(files: dict, text: str):
                 "include more surrounding lines so it matches exactly once")
         old_lines = content.split("\n")
         found = _find_loose(old_lines, search.split("\n"))
+        if found is None and repl.strip() and _already_applied(content, repl):
+            continue  # an earlier block already made this change
         if found is None:
             hint = closest_region(old_lines, search.split("\n"))
             raise DiffError(
