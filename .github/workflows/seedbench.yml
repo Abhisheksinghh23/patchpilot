@@ -1,0 +1,17 @@
+name: seedbench
+on:
+  push:
+    paths:
+      - tests/seedbench_ci.py
+      - .github/workflows/seedbench.yml
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - run: python tests/seedbench_ci.py
