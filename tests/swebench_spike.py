@@ -216,7 +216,9 @@ def main():
     try:
         res = repair(files, META["problem_statement"], provider, mode="pipeline",
                      max_rounds=3, executor=executor,
-                     run_tests=lambda ex: repotools.run_pytest(ex, extra_args=["tests"], timeout=600),
+                     run_tests=lambda ex, extra_args=None: repotools.run_pytest(
+                         ex, extra_args=extra_args or ["tests"], timeout=600),
+                     known_failing=[f for f in baseline_failures if f not in FTP],
                      on_event=lambda m: print("agent:", m, flush=True))
     except Exception as e:
         crash = f"{type(e).__name__}: {e}"
@@ -252,6 +254,7 @@ def main():
               f"{len(post_failures)} failing, regressions={post['regressions_vs_baseline']}", flush=True)
     verdict = {
         "instance": META["instance_id"],
+        "agent_version": "v5 (edit blocks + focused context + baseline-relative validation)",
         "kind": "custom one-instance smoke test (official eval image + dataset test_patch), not a SWE-bench harness score",
         "eval_prep": prep,
         "baseline_ftp_fails": ftp_fails_baseline,
