@@ -222,3 +222,17 @@ def test_edit_does_not_resolve_ambiguous_basename():
     text = "mod.py\n<<<<<<< SEARCH\n        self.name = name\n=======\n        self.name = 1\n>>>>>>> REPLACE\n"
     with pytest.raises(repotools.DiffError):
         edits.apply_edits(files, text)
+
+
+def test_edit_adjacent_repeated_insertion_skipped():
+    src = {"pkg/m.py": "def f(name):\n    if '.' in name:\n        raise ValueError('dot')\n    return name\n"}
+    ins = "    if not name:\n        raise ValueError('empty')\n    if '.' in name:"
+    a = _edit("pkg/m.py", "    if '.' in name:", ins)
+    b = _edit("pkg/m.py", "    if '.' in name:", ins)
+    new, _ = edits.apply_edits(src, a + "noise\n" + b.replace("pkg/m.py", "pkg/m.py", 1))
+    assert new["pkg/m.py"].count("raise ValueError('empty')") == 1
+    # a legitimately repeated short line elsewhere is not suppressed
+    src2 = {"pkg/m.py": "def f():\n    pass\n\ndef g():\n    x = 1\n"}
+    t = _edit("pkg/m.py", "    x = 1", "    pass\n    x = 1")
+    new2, _ = edits.apply_edits(src2, t)
+    assert "    pass\n    x = 1" in new2["pkg/m.py"]
