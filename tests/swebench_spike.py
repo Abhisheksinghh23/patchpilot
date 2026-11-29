@@ -131,19 +131,26 @@ def targeted_run(test_id):
     py = DockerTestExecutor.container_py
     inner = f"PYTHONPATH=/testbed/src {py} -m pytest -q --no-header -p no:cacheprovider {test_id}"
     cmd = ["docker", "run", "--rm", "--network", "none",
-           "-v", "./testbed_work:/testbed", "-w", "/testbed",
+           "-v", f"{os.path.abspath(WORK)}:/testbed", "-w", "/testbed",
            IMAGE, "bash", "-lc", inner]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=600)
 
 
+WORK = "./testbed_work_0"
+_stage_n = [0]
+
+
 def stage_workdir(files, patch=None):
-    import shutil
+    global WORK
     if patch:
         files = repotools.apply_patch(files, patch)
-    shutil.rmtree("./testbed_work", ignore_errors=True)
-    os.makedirs("./testbed_work")
+    # fresh dir each time: the container (root) leaves files the host user
+    # cannot delete, so never reuse or rmtree a previous one
+    _stage_n[0] += 1
+    WORK = f"./testbed_work_{_stage_n[0]}"
+    os.makedirs(WORK)
     for rel, content in files.items():
-        p = os.path.join("./testbed_work", rel)
+        p = os.path.join(WORK, rel)
         parent = os.path.dirname(p)
         if parent:
             os.makedirs(parent, exist_ok=True)
