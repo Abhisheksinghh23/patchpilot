@@ -1,4 +1,4 @@
-"""Seeded-bug suite, single mode (the mode the live browser demo uses), run on
+"""Seeded-bug suite, single mode (v5.1) (the mode the live browser demo uses), run on
 a GitHub Actions runner. Prints one JSON line per task and a SEEDBENCH-DONE
 summary. Devmode local executor (tempdir + rlimits), not a security boundary.
 """
