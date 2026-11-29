@@ -25,6 +25,22 @@ def looks_like_edits(text: str) -> bool:
     return any(OPEN.match(l.strip()) for l in text.splitlines())
 
 
+def safe_path(path: str) -> str:
+    """Only plain repo-relative paths: no absolute paths, drive letters,
+    backslashes, '..', empty or '.' segments (one leading './' is allowed).
+    Anything else is rejected, never rewritten into something that passes."""
+    p = path
+    if p.startswith("./"):
+        p = p[2:]
+    if (not p or p.startswith("/") or "\\" in p or "\0" in p
+            or re.match(r"^[A-Za-z]:", p)):
+        raise DiffError(f"unsafe path in edit block: {path!r}")
+    for seg in p.split("/"):
+        if seg in ("", ".", "..") or seg.startswith("~"):
+            raise DiffError(f"unsafe path in edit block: {path!r}")
+    return p
+
+
 def parse_edits(text: str) -> list:
     """Return [(path, search, replace)]. Path is the last plausible path
     line before each SEARCH marker (fences and decoration stripped)."""
@@ -47,11 +63,11 @@ def parse_edits(text: str) -> list:
             i += 1
             if last_path is None:
                 raise DiffError("edit block has no file path line before SEARCH")
-            edits.append((last_path, "\n".join(search), "\n".join(repl)))
+            edits.append((safe_path(last_path), "\n".join(search), "\n".join(repl)))
             continue
         m = re.search(r"([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)[`*:\s]*$", s)
         if m and not s.startswith("```") and "SEARCH" not in s and "REPLACE" not in s:
-            last_path = m.group(1).replace("\\", "/").lstrip("./") or m.group(1)
+            last_path = m.group(1)
         i += 1
     if not edits:
         raise DiffError("no SEARCH/REPLACE edit blocks found in model output")
@@ -65,9 +81,6 @@ def parse_edits(text: str) -> list:
 
 
 def _resolve_path(path: str, files: dict) -> str:
-    if path in files:
-        return path
-    path = path.lstrip("./")
     if path in files:
         return path
     hits = [p for p in files if p.endswith("/" + path) or path.endswith("/" + p)]
