@@ -119,3 +119,60 @@ def test_path_escape_rejected():
     with LocalExecutor() as ex:
         with pytest.raises(Exception):
             ex.materialize({"../escape.txt": "nope"})
+
+
+# ---- edit blocks (search/replace) ---------------------------------------
+
+from patchpilot import edits, context
+
+SRC = {"pkg/mod.py": "class A:\n    def __init__(self, name):\n        if '.' in name:\n            raise ValueError('dot')\n        self.name = name\n",
+       "tests/test_mod.py": "def test_x():\n    pass\n"}
+
+
+def _edit(path, old, new):
+    return f"{path}\n<<<<<<< SEARCH\n{old}\n=======\n{new}\n>>>>>>> REPLACE\n"
+
+
+def test_edit_exact_and_diff_roundtrip():
+    text = _edit("pkg/mod.py", "        self.name = name",
+                 "        if not name:\n            raise ValueError('empty')\n        self.name = name")
+    new, diff = edits.apply_edits(SRC, text)
+    assert "raise ValueError('empty')" in new["pkg/mod.py"]
+    # the generated diff is a normal unified diff that re-applies
+    assert repotools.apply_patch(SRC, diff)["pkg/mod.py"] == new["pkg/mod.py"]
+    assert not repotools.touches_tests(diff)
+
+
+def test_edit_tolerates_indent_drift_and_fences():
+    text = "```\n" + _edit("pkg/mod.py", "    self.name = name",
+                           "    if not name:\n        raise ValueError('empty')\n    self.name = name") + "```"
+    new, _ = edits.apply_edits(SRC, text)
+    assert "        if not name:\n            raise ValueError('empty')\n        self.name = name" in new["pkg/mod.py"]
+
+
+def test_edit_failure_shows_real_lines():
+    text = _edit("pkg/mod.py", "        self.nmae = nmae", "x = 1")
+    with pytest.raises(repotools.DiffError) as e:
+        edits.apply_edits(SRC, text)
+    assert "closest real lines" in str(e.value) and "self.name = name" in str(e.value)
+
+
+def test_edit_touching_tests_is_flagged():
+    text = _edit("tests/test_mod.py", "    pass", "    assert True")
+    _, diff = edits.apply_edits(SRC, text)
+    assert repotools.touches_tests(diff)
+
+
+def test_edit_path_basename_resolution():
+    text = _edit("mod.py", "        self.name = name", "        self.name = name.strip()")
+    new, _ = edits.apply_edits(SRC, text)
+    assert "name.strip()" in new["pkg/mod.py"]
+
+
+def test_context_focuses_large_file_within_budget():
+    big = "\n".join(f"def filler_{i}():\n    return {i}\n" for i in range(800))
+    big += "\nclass Widget:\n    def __init__(self, label):\n        self.label = label\n"
+    files = {"src/big.py": big, "src/other.py": "x = 1\n"}
+    out = context.source_context(files, "Widget accepts an empty label", "", None, 6000)
+    assert len(out) <= 7500
+    assert "class Widget" in out and "self.label = label" in out
