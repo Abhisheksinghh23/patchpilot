@@ -152,6 +152,18 @@ def _already_applied(content: str, repl: str) -> bool:
     return any(norm[i:i + k] == want for i in range(len(norm) - k + 1))
 
 
+def _redundant_before(content: str, h: int, search: str, repl: str) -> bool:
+    """True when the lines this block would add already sit immediately
+    above the match (a repeated insertion by the model). Narrow on purpose:
+    only an exact adjacent repeat is skipped."""
+    sset = {l.strip() for l in search.split("\n")}
+    added = [l.strip() for l in repl.split("\n") if l.strip() and l.strip() not in sset]
+    if not added or len(added) < 2 and len(added[0]) < 12:
+        return False
+    above = [l.strip() for l in content[:h].split("\n") if l.strip()]
+    return len(above) >= len(added) and above[-len(added):] == added
+
+
 def apply_edits(files: dict, text: str):
     """Apply edit blocks. Returns (new_files, unified_diff_text).
     Never mutates `files`. Raises DiffError with a copy-able hint."""
@@ -171,6 +183,8 @@ def apply_edits(files: dict, text: str):
                 if m.start() == 0 or content[m.start() - 1] == "\n"]
         if len(hits) == 1:
             h = hits[0]
+            if _redundant_before(content, h, search, repl):
+                continue
             new[real] = content[:h] + repl + content[h + len(search):]
             continue
         if len(hits) > 1:
