@@ -193,3 +193,32 @@ def test_edit_path_line_with_junk_prefix():
     text = "\u0561\u0563\u0578\u0580\u056Cpkg/mod.py\n<<<<<<< SEARCH\n        self.name = name\n=======\n        self.name = name.strip()\n>>>>>>> REPLACE\n"
     new, _ = edits.apply_edits(SRC, text)
     assert "name.strip()" in new["pkg/mod.py"]
+
+
+@pytest.mark.parametrize("bad", [
+    "../evil.py", "a/../../evil.py", "/etc/evil.py", "C:/evil.py",
+    "pkg\\evil.py", "pkg//evil.py", "./../evil.py", "pkg/./mod.py",
+    "~/evil.py",
+])
+def test_edit_rejects_unsafe_paths(bad):
+    text = f"{bad}\n<<<<<<< SEARCH\n\n=======\nx = 1\n>>>>>>> REPLACE\n"
+    with pytest.raises(repotools.DiffError):
+        edits.apply_edits(SRC, text)
+
+
+def test_edit_new_file_stays_in_tree_and_tests_still_flagged():
+    text = "./pkg/new.py\n<<<<<<< SEARCH\n=======\nx = 1\n>>>>>>> REPLACE\n"
+    new, diff = edits.apply_edits(SRC, text)
+    assert "pkg/new.py" in new and not repotools.touches_tests(diff)
+    for p in ("tests/test_new.py", "./tests/test_mod.py", "pkg/conftest.py", "pkg/test_x.py"):
+        t = f"{p}\n<<<<<<< SEARCH\n=======\nassert True\n>>>>>>> REPLACE\n"
+        _, d = edits.apply_edits(SRC, t)
+        assert repotools.touches_tests(d), p
+
+
+def test_edit_does_not_resolve_ambiguous_basename():
+    files = dict(SRC)
+    files["other/mod.py"] = "x = 1\n"
+    text = "mod.py\n<<<<<<< SEARCH\n        self.name = name\n=======\n        self.name = 1\n>>>>>>> REPLACE\n"
+    with pytest.raises(repotools.DiffError):
+        edits.apply_edits(files, text)
