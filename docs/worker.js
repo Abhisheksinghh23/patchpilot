@@ -2,7 +2,7 @@
 importScripts("https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js");
 const RAW = "https://raw.githubusercontent.com/Abhisheksinghh23/patchpilot/main/";
 const FILES = ["patchpilot/__init__.py","patchpilot/agent.py","patchpilot/llm.py",
-  "patchpilot/repotools.py","patchpilot/sandbox.py","patchpilot/seedbugs.py",
+  "patchpilot/repotools.py","patchpilot/edits.py","patchpilot/context.py","patchpilot/sandbox.py","patchpilot/seedbugs.py",
   "demo/pyodide_executor.py"];
 let py = null;
 const send = (o) => postMessage(o);
