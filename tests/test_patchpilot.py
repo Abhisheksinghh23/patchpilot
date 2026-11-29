@@ -176,3 +176,20 @@ def test_context_focuses_large_file_within_budget():
     out = context.source_context(files, "Widget accepts an empty label", "", None, 6000)
     assert len(out) <= 7500
     assert "class Widget" in out and "self.label = label" in out
+
+
+def test_edit_duplicate_and_already_applied_blocks_tolerated():
+    blk = _edit("pkg/mod.py", "        self.name = name", "        self.name = name.strip()")
+    new, _ = edits.apply_edits(SRC, blk + "junk\n" + blk)
+    assert new["pkg/mod.py"].count("name.strip()") == 1
+    # a different-looking block whose change already exists is skipped, not an error
+    first = _edit("pkg/mod.py", "        self.name = name", "        self.name = name.upper()")
+    second = _edit("pkg/mod.py", "        self.name = name  # x", "        self.name = name.upper()")
+    new, _ = edits.apply_edits(SRC, first + second)
+    assert new["pkg/mod.py"].count("name.upper()") == 1
+
+
+def test_edit_path_line_with_junk_prefix():
+    text = "\u0561\u0563\u0578\u0580\u056Cpkg/mod.py\n<<<<<<< SEARCH\n        self.name = name\n=======\n        self.name = name.strip()\n>>>>>>> REPLACE\n"
+    new, _ = edits.apply_edits(SRC, text)
+    assert "name.strip()" in new["pkg/mod.py"]
