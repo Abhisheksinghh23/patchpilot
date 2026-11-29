@@ -14,24 +14,29 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from . import repotools
+from . import repotools, context, edits
 from .llm import CallLog
 from .sandbox import LocalExecutor
 
-MAX_SOURCE_CHARS = 6000  # per file, keeps prompts small for free-tier models
+PROMPT_CHAR_CAP = 14500  # free anonymous tier rejects >16,000 chars (HTTP 413)
+SOURCE_BUDGET = 9000     # focused source context per patch prompt
 
 SYSTEM = (
-    "You are a precise code-repair tool. You reply with exactly one unified "
-    "diff and nothing else: no prose, no markdown fences, no explanation. "
-    "Fix the reported bug with the smallest correct change. Never modify, "
-    "delete or add test files. Keep the public API unchanged."
+    "You are a precise code-repair tool. Reply with edit blocks only, no "
+    "prose, no explanation. Each block is exactly:\n"
+    "path/to/file.py\n<<<<<<< SEARCH\n(exact existing lines, copied "
+    "verbatim from the source shown, 2-8 lines, no line numbers)\n=======\n"
+    "(the replacement lines)\n>>>>>>> REPLACE\n"
+    "Fix the reported bug with the smallest correct change. SEARCH must "
+    "match the file exactly, including indentation. Never modify test "
+    "files. Keep the public API unchanged."
 )
 
 LOCATE_SYSTEM = (
     "You are a debugging tool. Given failing tests and a repository map, "
     "name the single source file most likely to contain the bug and quote "
     "the suspicious lines. Reply as plain text: first line `FILE: <path>`, "
-    "then a short reason."
+    "then a short reason. Pick from the candidate files when they fit."
 )
 
 
@@ -56,23 +61,16 @@ def _repo_map(files: dict) -> str:
     return "\n".join(lines)
 
 
-def _source_digest(files: dict, only: list = None) -> str:
-    parts = []
-    for path in sorted(files):
-        if repotools.TEST_FILE_RE.search(path):
-            continue
-        if only and path not in only:
-            continue
-        content = files[path]
-        if len(content) > MAX_SOURCE_CHARS:
-            content = content[:MAX_SOURCE_CHARS] + "\n# ... [truncated]"
-        parts.append(f"### {path}\n```python\n{content}\n```")
-    return "\n\n".join(parts)
+def _source_digest(files: dict, only: list = None, issue: str = "",
+                   traceback: str = "", budget: int = SOURCE_BUDGET) -> str:
+    return context.source_context(files, issue, traceback, only, budget)
 
 
 def _extract_diff(text: str) -> str:
-    """Strip markdown fences / prose the model added despite instructions."""
+    """Strip markdown fences / prose around the model's patch text."""
     t = text.strip()
+    if edits.looks_like_edits(t):
+        return t
     if "```" in t:
         chunks = t.split("```")
         for i in range(1, len(chunks), 2):
@@ -86,28 +84,48 @@ def _extract_diff(text: str) -> str:
     return t
 
 
+def _clip(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n] + "\n...[clipped]"
+
+
 def _ask_for_patch(provider, log, files, issue, test_run, history,
-                   only=None, purpose="patch"):
-    tb = repotools.extract_traceback(test_run.output)
-    prompt = (
-        f"Issue report:\n{issue}\n\n"
-        f"Failing tests: {', '.join(test_run.failing) or 'see output'}\n\n"
-        f"Test output excerpt:\n```\n{tb}\n```\n\n"
-        f"Source files:\n{_source_digest(files, only)}\n\n"
-        "Reply with a unified diff (--- a/path, +++ b/path, @@ hunks) that "
-        "fixes the bug. Do not touch test files."
-    )
+                   only=None, purpose="patch", tb_text=None):
+    tb = tb_text or repotools.extract_traceback(test_run.output)
+    issue_c = _clip(issue, 2500)
+    tb = tb[-2200:]
+    failing = ", ".join(test_run.failing[:6]) or "see output"
+    tail = ""
     if history:
-        prompt += ("\n\nPrevious attempts that FAILED validation (do not "
-                   "repeat them):\n" + "\n".join(history[-2:]))
+        tail = ("\n\nPrevious attempts that FAILED (do not repeat them):\n"
+                + _clip("\n".join(history[-2:]), 2200))
+    head = (f"Issue report:\n{issue_c}\n\n"
+            f"Failing tests: {failing}\n\n"
+            f"Test output excerpt:\n```\n{tb}\n```\n\n")
+    foot = ("\n\nReply with edit blocks (path, <<<<<<< SEARCH, exact old "
+            "lines, =======, new lines, >>>>>>> REPLACE) that fix the bug. "
+            "Do not touch test files." + tail)
+    budget = max(3000, min(SOURCE_BUDGET,
+                           PROMPT_CHAR_CAP - len(head) - len(foot) - len(SYSTEM) - 200))
+    src = _source_digest(files, only, issue, tb, budget)
+    prompt = head + "Source files:\n" + src + foot
     resp = provider.complete(SYSTEM, prompt, purpose=purpose)
     log.add(purpose, resp)
     return _extract_diff(resp.content)
 
 
+def _apply_model_patch(files: dict, text: str):
+    """Edit blocks first; a unified diff is still accepted. Returns
+    (patched_files, unified_diff_text)."""
+    if edits.looks_like_edits(text):
+        return edits.apply_edits(files, text)
+    patched = repotools.apply_patch(files, text)
+    return patched, text
+
+
 def repair(files: dict, issue: str, provider, mode: str = "pipeline",
            max_rounds: int = 3, executor=None, run_tests=repotools.run_pytest,
-           on_event=None, resume: dict = None, on_round=None) -> RepairResult:
+           on_event=None, resume: dict = None, on_round=None,
+           known_failing: list = None) -> RepairResult:
     """Attempt to repair `files` (a {relpath: content} snapshot).
 
     `issue` is the natural-language bug report. Returns a RepairResult with
@@ -117,11 +135,11 @@ def repair(files: dict, issue: str, provider, mode: str = "pipeline",
     from an interrupted attempt so long-running callers can checkpoint per
     round; `on_round(rounds_done, history, log_entries)` is called after
     each completed round to support that.
-    """
-    """Attempt to repair `files` (a {relpath: content} snapshot).
 
-    `issue` is the natural-language bug report. Returns a RepairResult with
-    the winning patch and full call log. Never mutates `files`.
+    `known_failing`: test ids already failing on the untouched tree for
+    reasons unrelated to the issue (environment/version). They are never
+    targets, and success is baseline-relative: every target test passes and
+    no test that passed before now fails.
     """
     t0 = time.time()
     log = CallLog()
@@ -148,6 +166,18 @@ def repair(files: dict, issue: str, provider, mode: str = "pipeline",
                                  "reproduce output tail: " + before.output[-400:])
                 return result
 
+            known = set(known_failing or [])
+            targets = [f for f in before.failing if f not in known]
+            if not targets:
+                result.reason = "only known-unrelated tests fail; nothing to repair"
+                return result
+            tb_text = None
+            if known:
+                # The full-suite output is dominated by unrelated failures;
+                # re-run just the target tests for a clean traceback.
+                tr = run_tests(executor, extra_args=targets)
+                tb_text = repotools.extract_traceback(tr.output)
+
             history = []
             rounds_done = 0
             if resume:
@@ -157,21 +187,22 @@ def repair(files: dict, issue: str, provider, mode: str = "pipeline",
                     log.entries.append(e)
             source_files = [p for p in files
                             if not repotools.TEST_FILE_RE.search(p)]
+            tb_for_rank = tb_text or repotools.extract_traceback(before.output, 1500)
             for rnd in range(rounds_done + 1, max_rounds + 1):
                 result.rounds_used = rnd
                 only = None
-                # Locate stage only earns its call when there is something
-                # to locate: with a single source module the location is
-                # trivial and the stage is skipped (recorded in the log).
                 if mode == "pipeline" and len(source_files) > 1:
                     emit(f"round {rnd}: locate stage")
+                    cands = context.rank_files(files, issue, tb_for_rank, top=5)
+                    cand_text = "\n".join(
+                        f"- {p} ({files[p].count(chr(10)) + 1} lines)" for p in cands)
                     loc_prompt = (
-                        f"Issue report:\n{issue}\n\n"
-                        f"Repository map:\n{_repo_map(files)}\n\n"
-                        f"Test output excerpt:\n```\n"
-                        f"{repotools.extract_traceback(before.output, 1500)}\n```"
+                        f"Issue report:\n{_clip(issue, 2500)}\n\n"
+                        f"Candidate files (ranked by match with the issue):\n{cand_text}\n\n"
+                        f"Repository map:\n{context.repo_map(files, limit=60)}\n\n"
+                        f"Test output excerpt:\n```\n{tb_for_rank[-1500:]}\n```"
                     )
-                    resp = provider.complete(LOCATE_SYSTEM, loc_prompt,
+                    resp = provider.complete(LOCATE_SYSTEM, loc_prompt[:PROMPT_CHAR_CAP],
                                              purpose="locate")
                     log.add("locate", resp)
                     for line in resp.content.splitlines():
@@ -180,25 +211,26 @@ def repair(files: dict, issue: str, provider, mode: str = "pipeline",
                             if cand in files:
                                 only = [cand]
                             break
-                    if not only:
-                        emit("round {0}: locate gave no usable file; falling back to all sources".format(rnd))
+                    if not only and cands:
+                        only = [cands[0]]
+                        emit(f"round {rnd}: locate unusable; using top-ranked {cands[0]}")
 
                 emit(f"round {rnd}: patch stage (mode={mode})")
-                diff_text = _ask_for_patch(provider, log, files, issue,
-                                           before, history, only=only)
+                raw = _ask_for_patch(provider, log, files, issue, before, history,
+                                     only=only, tb_text=tb_text)
 
-                # Anti-cheat: never let the model edit tests.
                 try:
+                    patched, diff_text = _apply_model_patch(files, raw)
+                    # Anti-cheat: never let the model edit tests.
                     if repotools.touches_tests(diff_text):
                         history.append(f"[round {rnd}] patch touched test files; rejected")
                         emit(f"round {rnd}: rejected (patch touches tests)")
                         if on_round:
                             on_round(rnd, history, log.entries)
                         continue
-                    patched = repotools.apply_patch(files, diff_text)
                 except repotools.DiffError as e:
-                    history.append(f"[round {rnd}] diff did not apply: {e}")
-                    emit(f"round {rnd}: diff did not apply ({e})")
+                    history.append(f"[round {rnd}] edit did not apply: {e}")
+                    emit(f"round {rnd}: edit did not apply ({str(e)[:80]})")
                     if on_round:
                         on_round(rnd, history, log.entries)
                     continue
@@ -206,16 +238,28 @@ def repair(files: dict, issue: str, provider, mode: str = "pipeline",
                 # Validate: full suite on the patched copy, inside the executor.
                 executor.materialize(patched)
                 after = run_tests(executor)
-                if after.passed:
+                still = [t for t in targets if t in after.failing]
+                regress = [t for t in after.failing
+                           if t not in before.failing and t not in known]
+                if not after.timed_out and not still and not regress and \
+                        (after.passed or after.failing):
                     result.resolved = True
                     result.patch = diff_text
-                    result.reason = "all tests pass after patch"
+                    result.reason = ("all tests pass after patch" if after.passed else
+                                     "target tests pass, no new failures vs baseline "
+                                     f"({len(known)} known-unrelated failures unchanged)")
                     emit(f"round {rnd}: RESOLVED")
                     return result
+                if after.passed:  # defensive; covered above
+                    result.resolved, result.patch = True, diff_text
+                    result.reason = "all tests pass after patch"
+                    return result
+                why = ("target tests still failing: " + ", ".join(still[:3])) if still \
+                    else ("new failures: " + ", ".join(regress[:3]))
                 history.append(
-                    f"[round {rnd}] patch applied but tests still fail: "
-                    f"{repotools.extract_traceback(after.output, 800)}")
-                emit(f"round {rnd}: patch applied, tests still failing")
+                    f"[round {rnd}] edit applied but {why}\n"
+                    f"{repotools.extract_traceback(after.output, 900)}")
+                emit(f"round {rnd}: edit applied, {why[:80]}")
                 if on_round:
                     on_round(rnd, history, log.entries)
 
